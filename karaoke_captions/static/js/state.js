@@ -1,4 +1,4 @@
-import { buildLines } from "./layout.js";
+import { autoEmphasize, buildLines } from "./layout.js";
 
 const LAYOUT_KEYS = ["max_words", "max_chars", "pause_break", "sentence_break", "line_hold"];
 const HISTORY_LIMIT = 150;
@@ -97,12 +97,26 @@ class State extends EventTarget {
     const keys = Object.keys(patch).filter((k) => this.style[k] !== patch[k]);
     if (!keys.length) return;
     Object.assign(this.style, patch);
+    if (keys.includes("highlight_mode") && this.style.highlight_mode === "emphasis") {
+      if (autoEmphasize(this.words)) {
+        this.relayout();
+        this.emit("words", { reason: "emphasis" });
+      }
+    }
     if (keys.some((k) => LAYOUT_KEYS.includes(k))) {
       this.relayout();
       this.emit("words", { reason: "layout" });
     }
     this.emit("style", { keys });
     this.emit("dirty");
+  }
+
+  /** Re-run impact-word auto marking (undoable). */
+  autoMarkEmphasis({ force = true } = {}) {
+    this.editWords((ws) => {
+      ws.forEach((w) => delete w.emphasis);
+      autoEmphasize(ws, { force });
+    });
   }
 
   setPreview(patch) {

@@ -1,5 +1,5 @@
 import { cssFontFamily, ensureFont, fontScale } from "./fonts.js";
-import { activeWord, lineAt } from "./layout.js";
+import { activeWord, lineAt, packStackRows } from "./layout.js";
 import { state } from "./state.js";
 import { $, hexToRgba } from "./util.js";
 
@@ -39,15 +39,20 @@ export class Preview {
     ensureFont(s.font_family).then((ok) => ok && this.invalidate());
     const box = s.background === "box";
     const outline = s.background === "outline";
-    const shadow = s.shadow_depth > 0 ? `${s.shadow_depth}px ${s.shadow_depth}px 0 ${hexToRgba(s.shadow_color, s.shadow_opacity)}` : "";
+    const d = s.shadow_depth || 0;
+    const soft = Math.max(d * 1.4, s.blur * 2, 2);
+    const shade = hexToRgba(s.shadow_color, s.shadow_opacity);
+    const shadow = d > 0
+      ? `${d * 0.4}px ${d * 0.7}px ${soft}px ${shade}, ${d}px ${d}px ${soft * 1.6}px ${shade}`
+      : (s.blur > 0 ? `0 0 ${s.blur * 3}px ${shade}` : "");
 
     const line = {
       left: `${s.margin_h}px`,
       right: `${s.margin_h}px`,
       fontFamily: cssFontFamily(s.font_family),
       fontSize: `${s.font_size * fontScale(s.font_family)}px`,
-      lineHeight: `${s.font_size}px`,
-      fontWeight: s.bold ? "700" : "400",
+      lineHeight: `${s.font_size * 0.95}px`,
+      fontWeight: s.bold ? "800" : "400",
       fontStyle: s.italic ? "italic" : "normal",
       letterSpacing: `${s.letter_spacing}px`,
       textTransform: s.uppercase ? "uppercase" : "none",
@@ -66,6 +71,7 @@ export class Preview {
       webkitTextStroke: outline && s.outline_width > 0 ? `${s.outline_width * 2}px ${s.outline_color}` : "",
       paintOrder: "stroke fill",
       textShadow: !box ? shadow : "",
+      filter: s.blur > 0 && !box ? `blur(${Math.min(0.4, s.blur * 0.08)}px)` : "",
     };
 
     this.css = {
@@ -76,6 +82,15 @@ export class Preview {
       highlight: s.highlight_color,
       scale: s.active_scale,
       mode: s.highlight_mode,
+      italic: !!s.italic,
+      highlightItalic: !!s.highlight_italic,
+      stack: s.highlight_mode === "emphasis" && !!s.stack_layout,
+      stackGap: s.stack_gap ?? 0.88,
+      fontSize: s.font_size,
+      fontScale: fontScale(s.font_family),
+      wordSpacing: s.word_spacing || 0,
+      stackWords: s.stack_words ?? 1,
+      stackHero: !!s.stack_hero,
     };
     this.fit();
     this.invalidate();
@@ -99,9 +114,10 @@ export class Preview {
       return;
     }
     const line = lines[li];
-    const active = activeWord(words, line, t);
+    const emphasis = this.css.mode === "emphasis";
     const fill = this.css.mode === "fill";
-    const key = fill ? `${this.version}:${li}` : `${this.version}:${li}:${active}`;
+    const active = emphasis ? -1 : activeWord(words, line, t);
+    const key = (fill || emphasis) ? `${this.version}:${li}` : `${this.version}:${li}:${active}`;
 
     if (key !== this.key) {
       this.key = key;
@@ -114,39 +130,93 @@ export class Preview {
     const { css } = this;
     const words = state.words;
     const lineEl = document.createElement("div");
-    lineEl.className = "cap-line";
+    lineEl.className = css.stack ? "cap-line stacked" : "cap-line";
     Object.assign(lineEl.style, css.line);
     const box = document.createElement("span");
     box.className = "cap-box";
     Object.assign(box.style, css.box);
     this.fillWords = [];
 
-    for (let i = line.from; i <= line.to; i++) {
-      if (i > line.from) box.append(" ");
-      const span = document.createElement("span");
-      span.className = "cap-w";
-      span.textContent = words[i].text;
-      Object.assign(span.style, css.word);
-      if (css.mode === "fill") {
-        span.classList.add("cap-fill");
-        span.style.color = css.text;
-        const sweep = document.createElement("span");
-        sweep.className = "cap-sweep";
-        sweep.textContent = words[i].text;
-        Object.assign(sweep.style, css.word);
-        sweep.style.textShadow = "none";
-        sweep.style.color = css.highlight;
-        span.append(sweep);
-        this.fillWords.push({ sweep, i });
-      } else {
-        const lit = i === active || (css.mode === "progressive" && i < active);
-        span.style.color = lit ? css.highlight : css.text;
-        if (i === active && css.scale !== 100) span.style.fontSize = `${css.scale}%`;
+    if (css.stack) {
+      const phrase = words.slice(line.from, line.to + 1);
+      const rows = packStackRows(phrase, {
+        stack_layout: true,
+        stack_words: css.stackWords,
+        stack_hero: css.stackHero,
+      });
+      const rowH = Math.max(8, css.fontSize * css.stackGap);
+      box.style.display = "flex";
+      box.style.flexDirection = "column";
+      box.style.alignItems = "center";
+      for (const row of rows) {
+        const rowEl = document.createElement("div");
+        rowEl.className = "cap-row";
+        rowEl.style.minHeight = `${rowH}px`;
+        row.forEach((w, ri) => {
+          if (ri) rowEl.append(this.wordGap());
+          rowEl.append(this.wordSpan(w));
+        });
+        box.append(rowEl);
       }
-      box.append(span);
+    } else {
+      for (let i = line.from; i <= line.to; i++) {
+        if (i > line.from) box.append(this.wordGap());
+        box.append(this.wordSpan(words[i], i, active));
+      }
     }
     lineEl.append(box);
     this.layer.replaceChildren(lineEl);
+  }
+
+  wordGap() {
+    const gap = this.css.wordSpacing || 0;
+    if (!gap) return document.createTextNode(" ");
+    const sep = document.createElement("span");
+    sep.className = "cap-gap";
+    sep.style.display = "inline-block";
+    sep.style.width = `${Math.max(1, (this.css.fontSize * 0.25) + gap)}px`;
+    return sep;
+  }
+
+  wordBasePx(word) {
+    const { css } = this;
+    const base = word.font_size != null ? word.font_size : css.fontSize;
+    const lineScale = (word.line_scale != null ? word.line_scale : 100) / 100;
+    return base * lineScale * (css.fontScale || 1);
+  }
+
+  wordSpan(word, index = -1, active = -1) {
+    const { css } = this;
+    const span = document.createElement("span");
+    span.className = "cap-w";
+    span.textContent = word.text;
+    Object.assign(span.style, css.word);
+    const basePx = this.wordBasePx(word);
+    span.style.fontSize = `${basePx}px`;
+    if (css.mode === "fill") {
+      span.classList.add("cap-fill");
+      span.style.color = css.text;
+      const sweep = document.createElement("span");
+      sweep.className = "cap-sweep";
+      sweep.textContent = word.text;
+      Object.assign(sweep.style, css.word);
+      sweep.style.textShadow = "none";
+      sweep.style.color = css.highlight;
+      sweep.style.fontSize = `${basePx}px`;
+      span.append(sweep);
+      this.fillWords.push({ sweep, i: index });
+    } else if (css.mode === "emphasis") {
+      const lit = !!word.emphasis;
+      span.style.color = lit ? css.highlight : css.text;
+      if (css.highlightItalic) span.style.fontStyle = lit ? "italic" : (css.italic ? "italic" : "normal");
+      if (lit && css.scale !== 100) span.style.fontSize = `${basePx * (css.scale / 100)}px`;
+    } else {
+      const lit = index === active || (css.mode === "progressive" && index < active);
+      span.style.color = lit ? css.highlight : css.text;
+      if (css.highlightItalic) span.style.fontStyle = lit ? "italic" : (css.italic ? "italic" : "normal");
+      if (index === active && css.scale !== 100) span.style.fontSize = `${basePx * (css.scale / 100)}px`;
+    }
+    return span;
   }
 
   updateFill(line, t) {

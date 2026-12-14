@@ -233,19 +233,24 @@ function presetControls() {
 
   const card = (p) => {
     const s = { ...state.defaults, ...p.style };
+    const d = s.shadow_depth || 0;
+    const shade = hexToRgba(s.shadow_color || "#000", s.shadow_opacity ?? 60);
     const sample = el("div", {
       class: "preset-sample",
       style: {
         fontFamily: cssFontFamily(s.font_family),
-        fontWeight: s.bold ? "700" : "400",
+        fontWeight: s.bold ? "800" : "400",
+        fontStyle: s.italic ? "italic" : "normal",
+        letterSpacing: `${s.letter_spacing || 0}px`,
         textTransform: s.uppercase ? "uppercase" : "none",
         background: s.background === "box" ? hexToRgba(s.box_color, s.box_opacity) : "transparent",
-        padding: s.background === "box" ? "1px 6px" : "0",
-        webkitTextStroke: s.background === "outline" ? `${Math.min(3, s.outline_width * 0.6)}px ${s.outline_color}` : "",
+        padding: s.background === "box" ? "2px 8px" : "0",
+        webkitTextStroke: s.background === "outline" ? `${Math.min(3, (s.outline_width || 0) * 0.55)}px ${s.outline_color}` : "",
         paintOrder: "stroke fill",
+        textShadow: d > 0 ? `${d * 0.3}px ${d * 0.5}px ${Math.max(2, d)}px ${shade}` : "",
         color: hexToRgba(s.text_color, s.text_opacity),
       },
-    }, el("span", { style: { color: s.highlight_color } }, "Hello "), "world");
+    }, el("span", { style: { color: s.highlight_color, fontStyle: s.highlight_italic ? "italic" : "inherit", fontSize: "1.05em" } }, "Hello "), "world");
     const del = !p.builtin
       ? el("span", { class: "del", title: "Delete preset", onclick: async (e) => {
           e.stopPropagation();
@@ -315,16 +320,26 @@ export function buildStylePanel() {
       range("font_size", "Size", { min: 16, max: 200, unit: "px" }),
       toggles([["bold", "B", { fontWeight: "700" }], ["italic", "I", { fontStyle: "italic" }], ["uppercase", "AA", { fontSize: "12px", letterSpacing: ".05em" }]]),
       range("letter_spacing", "Letter spacing", { min: -5, max: 30, step: 0.5, unit: "px" }),
+      range("word_spacing", "Word spacing", { min: -20, max: 80, step: 1, unit: "px", hint: "Gap between words across the whole video" }),
     ]],
     ["Colors", [
       color("text_color", "Primary · text", "text_opacity"),
       color("highlight_color", "Secondary · active word"),
       segmented("highlight_mode", "Highlight style", [
-        ["word", "Active word", "Only the word being spoken is highlighted"],
-        ["progressive", "Progressive", "Spoken words stay highlighted"],
+        ["word", "Active word", "Only the word being spoken is highlighted (karaoke)"],
+        ["progressive", "Progressive", "Spoken words stay highlighted (karaoke)"],
         ["fill", "Smooth fill", "Each word fills left to right (classic karaoke)"],
+        ["emphasis", "Emphasis", "Phrase stays put; impact words stay colored and bigger — enable Stacked rows for motion-graphics layout"],
       ]),
-      visible(range("active_scale", "Active word size", { min: 100, max: 160, unit: "%" }), (s) => s.highlight_mode !== "fill"),
+      visible(range("active_scale", "Impact / active size", { min: 100, max: 160, unit: "%" }), (s) => s.highlight_mode !== "fill"),
+      visible(toggles([["highlight_italic", "Italic on impact / active", { fontStyle: "italic" }]]), (s) => s.highlight_mode !== "fill"),
+      visible(toggles([["stack_layout", "Stacked rows", { fontSize: "12px" }]]), (s) => s.highlight_mode === "emphasis"),
+      visible(range("stack_words", "Words per row", { min: 1, max: 4, hint: "Filler words share a row; hero words can sit alone" }),
+        (s) => s.highlight_mode === "emphasis" && s.stack_layout),
+      visible(range("stack_gap", "Row spacing", { min: 0.55, max: 1.3, step: 0.05, unit: "×", hint: "Tight leading like motion graphics" }),
+        (s) => s.highlight_mode === "emphasis" && s.stack_layout),
+      visible(toggles([["stack_hero", "Hero words alone", { fontSize: "12px" }]]),
+        (s) => s.highlight_mode === "emphasis" && s.stack_layout),
     ]],
     ["Background", [
       segmented("background", null, [["box", "Box"], ["outline", "Outline"], ["none", "None"]]),
@@ -333,7 +348,8 @@ export function buildStylePanel() {
       visible(color("outline_color", "Outline color"), isOutline),
       visible(range("outline_width", "Outline width", { min: 0, max: 16, step: 0.5, unit: "px" }), isOutline),
       color("shadow_color", "Shadow color", "shadow_opacity"),
-      range("shadow_depth", "Shadow distance", { min: 0, max: 20, step: 0.5, unit: "px" }),
+      pair(range("shadow_depth", "Shadow distance", { min: 0, max: 20, step: 0.5, unit: "px" }),
+           range("blur", "Soft blur", { min: 0, max: 6, step: 0.5, unit: "px", hint: "Softens edges like social apps" })),
     ]],
     ["Position & lines", [
       segmented("position", "Position", [["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"]]),

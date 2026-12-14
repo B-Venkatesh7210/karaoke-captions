@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass, fields
 from .colors import normalize_hex
 
 BACKGROUNDS = ("box", "outline", "none")
-HIGHLIGHT_MODES = ("word", "progressive", "fill")
+HIGHLIGHT_MODES = ("word", "progressive", "fill", "emphasis")
 POSITIONS = ("bottom", "center", "top")
 
 
@@ -15,41 +15,50 @@ class Style:
     fps: int = 30
 
     # Text
-    font_family: str = "Inter"
-    font_size: int = 64
+    font_family: str = "Impact"
+    font_size: int = 84
     bold: bool = True
     italic: bool = False
     uppercase: bool = False
-    letter_spacing: float = 0
+    letter_spacing: float = -1
+    word_spacing: float = 0
 
     # Colors
     text_color: str = "#FFFFFF"
     text_opacity: float = 100
-    highlight_color: str = "#A855F7"
+    highlight_color: str = "#E11D48"
     highlight_mode: str = "word"
-    active_scale: int = 100
+    active_scale: int = 125
+    highlight_italic: bool = False
 
     # Background
-    background: str = "box"
+    background: str = "outline"
     box_color: str = "#111111"
     box_opacity: float = 50
     padding_x: int = 9
     padding_y: int = 9
     outline_color: str = "#000000"
-    outline_width: float = 3
+    outline_width: float = 4
     shadow_color: str = "#000000"
-    shadow_opacity: float = 50
-    shadow_depth: float = 0
+    shadow_opacity: float = 70
+    shadow_depth: float = 4
+    blur: float = 0
 
     # Layout
-    position: str = "bottom"
-    margin_v: int = 72
+    position: str = "center"
+    margin_v: int = 0
     margin_h: int = 80
-    max_words: int = 6
+    max_words: int = 3
     max_chars: int = 0
     pause_break: float = 0.5
     sentence_break: bool = True
     line_hold: float = 0.0
+
+    # Stacked emphasis (motion-graphics phrase blocks)
+    stack_layout: bool = False
+    stack_words: int = 1
+    stack_gap: float = 0.88
+    stack_hero: bool = True
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "Style":
@@ -95,8 +104,12 @@ class Style:
         self.active_scale = max(50, min(200, self.active_scale))
         self.padding_x = max(0, self.padding_x)
         self.padding_y = max(0, self.padding_y)
+        self.blur = max(0.0, min(8.0, float(self.blur)))
         self.pause_break = max(0.0, self.pause_break)
         self.line_hold = max(0.0, self.line_hold)
+        self.stack_words = max(1, min(6, self.stack_words))
+        self.stack_gap = max(0.55, min(1.4, float(self.stack_gap)))
+        self.word_spacing = max(-40.0, min(120.0, float(self.word_spacing)))
 
     def to_dict(self) -> dict:
         return asdict(self)

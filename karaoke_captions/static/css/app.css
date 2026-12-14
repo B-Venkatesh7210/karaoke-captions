@@ -248,7 +248,12 @@ select { padding-right: 28px; appearance: none;
 
 /* caption rendering (mirrors libass output) */
 .cap-line { position: absolute; text-align: center; white-space: nowrap; }
+.cap-line.stacked { white-space: normal; }
 .cap-box { display: inline-block; }
+.cap-row {
+  display: flex; justify-content: center; align-items: center;
+  white-space: nowrap; line-height: 1;
+}
 .cap-w { display: inline; }
 .cap-fill { position: relative; display: inline-block; }
 .cap-sweep { position: absolute; left: 0; top: 0; }
@@ -294,8 +299,9 @@ select { padding-right: 28px; appearance: none;
 .line-time:hover { color: var(--accent-2); }
 .line-words { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-width: 0; }
 .chip {
-  position: relative; padding: 2px 6px; border-radius: 6px; cursor: pointer; font-size: 14.5px; line-height: 1.5;
-  border: 1px solid transparent; transition: background .1s, color .1s; user-select: none; white-space: pre;
+  position: relative; display: inline-flex; align-items: center; box-sizing: border-box;
+  padding: 2px 10px 2px 6px; border-radius: 6px; cursor: pointer; font-size: 14.5px; line-height: 1.5;
+  border: 1px solid transparent; transition: background .1s, color .1s, border-color .1s; user-select: none; white-space: pre;
 }
 .chip:hover { background: var(--panel-2); }
 .chip.low { text-decoration: underline wavy rgba(251,191,36,.75); text-underline-offset: 4px; text-decoration-thickness: 1px; }
@@ -304,8 +310,30 @@ select { padding-right: 28px; appearance: none;
 .chip.active { background: var(--accent); color: #fff; }
 .chip.selected { border-color: var(--accent-2); box-shadow: 0 0 0 2px var(--accent-soft); }
 .chip.editing { background: var(--bg); border-color: var(--accent); outline: none; cursor: text; user-select: text; min-width: 20px; }
+.chip.resizing { z-index: 2; border-color: var(--accent-2); background: var(--accent-soft); }
 .chip.brk::after { content: "↵"; position: absolute; right: -10px; top: 1px; font-size: 11px; color: var(--accent-2); }
 .chip.brk { margin-right: 10px; }
+.chip.emphasis { color: #fda4af; font-weight: 700; }
+.chip.emphasis::before { content: "★"; margin-right: 3px; font-size: 10px; opacity: .85; }
+.chip-handle {
+  position: absolute; right: 0; top: 0; bottom: 0; width: 8px;
+  cursor: ew-resize; border-radius: 0 6px 6px 0; opacity: 0;
+  background: linear-gradient(90deg, transparent, rgba(196, 181, 253, .55));
+}
+.chip.holdable:hover .chip-handle,
+.chip.selected .chip-handle,
+.chip.resizing .chip-handle { opacity: 1; }
+.chip-handle:hover,
+.chip.resizing .chip-handle { background: linear-gradient(90deg, transparent, rgba(167, 139, 250, .95)); }
+.inspector .hold-hint { width: 100%; font-size: 11px; color: var(--muted); padding: 0 2px; }
+.inspector .word-size { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 2px 0; }
+.inspector .word-size .ctl-label { display: flex; justify-content: space-between; font-size: 12px; color: #c3c9d6; }
+.inspector .word-size .ctl-label .hint { color: var(--muted); font-size: 11px; }
+.inspector .word-size .ctl-row { display: flex; align-items: center; gap: 8px; }
+.inspector .word-size .range { flex: 1; min-width: 0; }
+.inspector .word-size .num-wrap { position: relative; }
+.inspector .word-size .num { width: 64px; }
+.inspector .word-size .unit { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--muted); pointer-events: none; }
 .editor-hint { padding: 8px 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 
 /* ---------- style panel ---------- */

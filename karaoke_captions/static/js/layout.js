@@ -3,10 +3,89 @@
 
 const SENTENCE_END = [".", "?", "!", "…"];
 const TRAILING_QUOTES = /["'”’)\]]+$/;
+const EMPHASIS_STOPWORDS = new Set([
+  "a", "an", "the", "and", "or", "but", "of", "to", "in", "on", "at", "for", "from",
+  "with", "by", "as", "is", "are", "was", "were", "be", "been", "am", "do", "does",
+  "did", "have", "has", "had", "i", "you", "he", "she", "we", "they", "it", "my",
+  "your", "his", "her", "our", "their", "this", "that", "these", "those", "me", "him",
+  "them", "so", "if", "then", "than", "too", "very", "just", "not", "no", "yes",
+  "oh", "uh", "um", "like", "about",
+  "aur", "hai", "ho", "kya", "ke", "ki", "ka", "ko", "se", "mein", "main", "ye",
+  "yeh", "woh", "wo", "nahi", "nahin", "toh", "to", "bhi", "ek", "ya", "par",
+]);
 
 export function endsSentence(text) {
   const t = text.replace(TRAILING_QUOTES, "");
   return SENTENCE_END.some((p) => t.endsWith(p));
+}
+
+function bare(text) {
+  return text.toLowerCase().replace(/^[\s.,!?;:'"“”‘’…\-—–]+|[\s.,!?;:'"“”‘’…\-—–]+$/g, "");
+}
+
+export function isStopword(text) {
+  const b = bare(text);
+  return !b || EMPHASIS_STOPWORDS.has(b) || b.length <= 1;
+}
+
+/** Mark impact words for emphasis captions. Mutates words. Returns whether anything changed. */
+export function autoEmphasize(words, { force = false } = {}) {
+  if (!words.length) return false;
+  if (!force && words.some((w) => w.emphasis)) return false;
+
+  const candidates = words.map((w, i) => (isStopword(w.text) ? -1 : i)).filter((i) => i >= 0);
+  let chosen = new Set();
+  if (!candidates.length) {
+    for (let i = 0; i < words.length; i++) if (i % 2 === 1) chosen.add(i);
+    if (!chosen.size) chosen.add(words.length - 1);
+  } else if (candidates.length > Math.max(1, words.length * 0.55)) {
+    const ranked = [...candidates].sort((a, b) => bare(words[b].text).length - bare(words[a].text).length);
+    chosen = new Set(ranked.slice(0, Math.max(1, Math.ceil(words.length / 2))));
+  } else {
+    chosen = new Set(candidates);
+  }
+
+  let changed = false;
+  words.forEach((w, i) => {
+    const want = chosen.has(i);
+    if (!!w.emphasis !== want) {
+      if (want) w.emphasis = true;
+      else delete w.emphasis;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+/**
+ * Split a timed phrase into vertical rows for stacked emphasis.
+ * `words` is the slice for one phrase. Returns arrays of word objects.
+ */
+export function packStackRows(words, style) {
+  if (!words.length) return [];
+  if (!style.stack_layout) return [words.slice()];
+
+  const maxPer = Math.max(1, style.stack_words || 1);
+  const hero = !!style.stack_hero;
+  const rows = [];
+  let current = [];
+  for (const word of words) {
+    if (hero && word.emphasis) {
+      if (current.length) {
+        rows.push(current);
+        current = [];
+      }
+      rows.push([word]);
+      continue;
+    }
+    current.push(word);
+    if (current.length >= maxPer) {
+      rows.push(current);
+      current = [];
+    }
+  }
+  if (current.length) rows.push(current);
+  return rows;
 }
 
 /** Returns [{start, end, from, to}] where from/to are word indexes (inclusive). */

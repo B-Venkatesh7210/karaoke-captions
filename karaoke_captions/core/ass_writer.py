@@ -1,7 +1,7 @@
 from dataclasses import replace
 
 from .colors import ass_color, ass_inline_color, opacity_to_alpha
-from .layout import Line, Word, build_lines
+from .layout import Line, Word, build_lines, pack_stack_rows
 from .style import Style
 
 ALIGNMENT = {"bottom": 2, "center": 5, "top": 8}
@@ -86,16 +86,101 @@ def _display(word: Word, style: Style) -> str:
     return text.upper() if style.uppercase else text
 
 
-def _scaled(text: str, scale: int) -> str:
-    return f"{{\\fscx{scale}\\fscy{scale}}}{text}{{\\fscx100\\fscy100}}"
+def _word_font_size(word: Word, style: Style) -> int:
+    base = int(word.font_size) if word.font_size is not None else style.font_size
+    scale = int(word.line_scale) if word.line_scale is not None else 100
+    return max(4, int(round(base * scale / 100)))
 
 
-def _box_text(line: Line, style: Style, active: int | None = None) -> str:
+def _blur_prefix(style: Style) -> str:
+    return f"{{\\blur{_num(style.blur)}}}" if style.blur > 0 else ""
+
+
+def _word_gap(style: Style) -> str:
+    """Separator between words; word_spacing adjusts gap beyond a normal space (px)."""
+    gap = float(style.word_spacing or 0)
+    if abs(gap) < 0.5:
+        return " "
+    base = max(1.0, style.font_size * 0.25)
+    target = max(1.0, base + gap)
+    scale = max(1, min(800, round(100 * target / base)))
+    return f"{{\\fscx{scale}\\bord0\\shad0\\1a&HFF&}} {{\\fscx100}}"
+
+
+def _join_parts(parts: list[str], style: Style) -> str:
+    return _word_gap(style).join(parts) if parts else ""
+
+
+def _styled_word(word: Word, style: Style, *, tag: str = "", scale: int = 100, karaoke: str = "") -> str:
+    """One word with optional color/italic tags, per-word \\fs, and active scale."""
+    fs = _word_font_size(word, style)
+    text = _display(word, style)
+    bits = f"{tag}\\fs{fs}" if tag else f"\\fs{fs}"
+    if karaoke:
+        return f"{{{karaoke}{bits}}}{text}"
+    if scale != 100:
+        return f"{{{bits}\\fscx{scale}\\fscy{scale}}}{text}{{\\fscx100\\fscy100}}"
+    return f"{{{bits}}}{text}"
+
+
+def _box_text(words: list[Word], style: Style, active: int | None = None, emphasize: bool = False) -> str:
     parts = []
-    for k, word in enumerate(line.words):
-        text = _display(word, style)
-        parts.append(_scaled(text, style.active_scale) if k == active else text)
-    return f"{{\\xbord{style.padding_x}\\ybord{style.padding_y}\\1a&HFF&}}" + " ".join(parts)
+    scale = style.active_scale
+    for k, word in enumerate(words):
+        grow = (emphasize and word.emphasis) or (not emphasize and k == active)
+        parts.append(_styled_word(word, style, scale=scale if grow and scale != 100 else 100))
+    return f"{{\\xbord{style.padding_x}\\ybord{style.padding_y}\\1a&HFF&}}" + _join_parts(parts, style)
+
+
+def _stack_anchor(style: Style) -> tuple[float, float]:
+    r"""Center X and block-anchor Y for stacked \pos rows."""
+    x = style.width / 2
+    half = style.font_size * 0.5
+    if style.position == "top":
+        y = style.margin_v + half
+    elif style.position == "bottom":
+        y = style.height - style.margin_v - half
+    else:
+        y = style.height / 2
+    return x, y
+
+
+def _stack_row_ys(style: Style, n_rows: int) -> list[float]:
+    """Y centers for each stacked row, keeping the block anchored by style.position."""
+    if n_rows <= 0:
+        return []
+    _, anchor = _stack_anchor(style)
+    step = style.font_size * style.stack_gap
+    if n_rows == 1:
+        return [anchor]
+    span = (n_rows - 1) * step
+    if style.position == "top":
+        first = anchor
+        return [first + i * step for i in range(n_rows)]
+    if style.position == "bottom":
+        last = anchor
+        first = last - span
+        return [first + i * step for i in range(n_rows)]
+    first = anchor - span / 2
+    return [first + i * step for i in range(n_rows)]
+
+
+def _emphasis_row_text(words: list[Word], style: Style) -> str:
+    text_c = ass_inline_color(style.text_color)
+    hl_c = ass_inline_color(style.highlight_color)
+    scale = style.active_scale
+    dim = style.text_opacity < 100
+    dim_alpha = f"\\1a&H{opacity_to_alpha(style.text_opacity):02X}&"
+    parts = []
+    for word in words:
+        lit = word.emphasis
+        tag = f"\\c{hl_c if lit else text_c}"
+        if dim:
+            tag += "\\1a&H00&" if lit else dim_alpha
+        if style.highlight_italic:
+            tag += "\\i1" if lit else "\\i0"
+        parts.append(_styled_word(word, style, tag=tag, scale=scale if lit and scale != 100 else 100))
+    return _join_parts(parts, style)
 
 
 def _word_events(line: Line, style: Style) -> list[tuple[int, str, float, float, str]]:
@@ -106,9 +191,10 @@ def _word_events(line: Line, style: Style) -> list[tuple[int, str, float, float,
     dim = style.text_opacity < 100
     dim_alpha = f"\\1a&H{opacity_to_alpha(style.text_opacity):02X}&"
     box = style.background == "box"
+    prefix = _blur_prefix(style)
 
     if box and scale == 100:
-        events.append((BOX_LAYER, "Box", line.start, line.end, _box_text(line, style)))
+        events.append((BOX_LAYER, "Box", line.start, line.end, _box_text(line.words, style)))
 
     for j, current in enumerate(line.words):
         start = current.start
@@ -122,14 +208,12 @@ def _word_events(line: Line, style: Style) -> list[tuple[int, str, float, float,
             tag = f"\\c{hl_c if lit else text_c}"
             if dim:
                 tag += "\\1a&H00&" if lit else dim_alpha
-            text = _display(word, style)
-            if active and scale != 100:
-                parts.append(f"{{{tag}}}" + _scaled(text, scale))
-            else:
-                parts.append(f"{{{tag}}}{text}")
-        events.append((TEXT_LAYER, "Text", start, end, " ".join(parts)))
+            if style.highlight_italic:
+                tag += "\\i1" if lit else "\\i0"
+            parts.append(_styled_word(word, style, tag=tag, scale=scale if active and scale != 100 else 100))
+        events.append((TEXT_LAYER, "Text", start, end, prefix + _join_parts(parts, style)))
         if box and scale != 100:
-            events.append((BOX_LAYER, "Box", start, end, _box_text(line, style, active=j)))
+            events.append((BOX_LAYER, "Box", start, end, _box_text(line.words, style, active=j)))
     return events
 
 
@@ -138,10 +222,39 @@ def _fill_events(line: Line, style: Style) -> list[tuple[int, str, float, float,
     for j, word in enumerate(line.words):
         nxt = line.words[j + 1].start if j + 1 < len(line.words) else word.end
         duration = max(0, round(nxt * 100) - round(word.start * 100))
-        parts.append(f"{{\\kf{duration}}}{_display(word, style)}")
-    events = [(TEXT_LAYER, "Text", line.start, line.end, " ".join(parts))]
+        parts.append(_styled_word(word, style, karaoke=f"\\kf{duration}"))
+    text = _blur_prefix(style) + _join_parts(parts, style)
+    events = [(TEXT_LAYER, "Text", line.start, line.end, text)]
     if style.background == "box":
-        events.append((BOX_LAYER, "Box", line.start, line.end, _box_text(line, style)))
+        events.append((BOX_LAYER, "Box", line.start, line.end, _box_text(line.words, style)))
+    return events
+
+
+def _emphasis_events(line: Line, style: Style) -> list[tuple[int, str, float, float, str]]:
+    """Whole phrase stays on screen; impact words keep accent color and size the entire time.
+
+    With stack_layout, the phrase becomes a vertical motion-graphics block: each row is its
+    own Dialogue with \\pos so leading stays tight and export matches the preview.
+    """
+    rows = pack_stack_rows(line.words, style)
+    prefix = _blur_prefix(style)
+    box = style.background == "box"
+
+    if not style.stack_layout or len(rows) <= 1:
+        text = prefix + _emphasis_row_text(line.words, style)
+        events = [(TEXT_LAYER, "Text", line.start, line.end, text)]
+        if box:
+            events.append((BOX_LAYER, "Box", line.start, line.end, _box_text(line.words, style, emphasize=True)))
+        return events
+
+    cx, _ = _stack_anchor(style)
+    ys = _stack_row_ys(style, len(rows))
+    events: list[tuple[int, str, float, float, str]] = []
+    for row, y in zip(rows, ys):
+        pos = f"{{\\an5\\pos({_num(cx)},{_num(y)})}}"
+        events.append((TEXT_LAYER, "Text", line.start, line.end, pos + prefix + _emphasis_row_text(row, style)))
+        if box:
+            events.append((BOX_LAYER, "Box", line.start, line.end, pos + _box_text(row, style, emphasize=True)))
     return events
 
 
@@ -181,7 +294,12 @@ def build_ass(words: list[Word], style: Style, title: str = "Karaoke Captions") 
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     for line in lines:
-        events = _fill_events(line, style) if style.highlight_mode == "fill" else _word_events(line, style)
+        if style.highlight_mode == "fill":
+            events = _fill_events(line, style)
+        elif style.highlight_mode == "emphasis":
+            events = _emphasis_events(line, style)
+        else:
+            events = _word_events(line, style)
         for layer, name, start, end, text in events:
             out.append(f"Dialogue: {layer},{ass_time(start)},{ass_time(end)},{name},,0,0,0,,{text}")
     return "\n".join(out) + "\n"

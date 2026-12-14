@@ -245,13 +245,18 @@ The right-hand panel. Every change shows in the preview immediately and is saved
 
 ### Presets
 
+Punchy short-form styles inspired by Reels / Shorts / TikTok captions. Click one to apply it; tweak colors and fonts after.
+
 | Preset | Look |
 |---|---|
-| **Bold pop** | Short-form style: big capitals, yellow pop and slight zoom on the active word, centered, 3 words per line |
-| **Classic outline** | Arial with a thin outline and drop shadow |
-| **Darkbox** | Inter on a soft dark box with a purple active word |
-| **Minimal** | No box, soft shadow; spoken words stay lit |
-| **Neon fill** | Smooth karaoke sweep in cyan over a dark outline |
+| **Red punch** | White body, oversized red keyword, soft shadow (Hormozi-style hook). Best with Poppins |
+| **Cyan caps** | All-caps Impact, cyan pop on the spoken word, dark outline |
+| **Lime hook** | White lead-in, neon lime *italic* keyword that scales up |
+| **White impact** | Big all-caps white block — one powerful word or short phrase |
+| **Marker** | Handwritten Segoe Print on a soft dark slab |
+| **Blue stamp** | Brand-blue box behind white type; spoken word pops brighter |
+
+Fonts: Impact, Arial Black, Poppins, Inter and Segoe Print are used by the presets. If a font isn't installed, upload it with **+ Upload font** (Poppins Black / ExtraBold looks especially good for Red punch and Lime hook).
 
 - **Save current** stores your style as a preset on this computer.
 - **Export** downloads it as `caption-style.json` to share or use with the command-line tool.
@@ -274,14 +279,17 @@ Presets don't change the canvas size or frame rate.
 |---|---|
 | **Primary · text** | Colour and opacity of words not currently highlighted |
 | **Secondary · active word** | Colour of the highlight |
-| **Highlight style** | How the highlight moves (below) |
-| **Active word size** | Enlarges the spoken word, 100–160% (not used by Smooth fill) |
+| **Highlight style** | Karaoke chase, or static Emphasis phrases (below) |
+| **Impact / active size** | Enlarges the spoken word (karaoke) or impact words (Emphasis), 100–160% |
 
 | Highlight style | Effect | Good for |
 |---|---|---|
-| **Active word** | Only the word being spoken is highlighted | Social clips, talking heads |
+| **Active word** | Only the word being spoken is highlighted | Karaoke / social clips |
 | **Progressive** | Words stay highlighted once spoken, so the line "fills up" word by word | Reading along, tutorials |
 | **Smooth fill** | Each word fills with colour left to right in time with the speech | Classic karaoke, music |
+| **Emphasis** | Whole phrase stays on screen; impact words stay accent-colored and bigger the entire time (no word chasing) | Punchy Reels / Shorts / Hormozi-style captions |
+
+In **Emphasis** mode, mark impact words in the transcript with **★ Impact** or **E**. The first time you switch to Emphasis (or apply a punchy preset), impact words are auto-marked; tweak them by hand or use **Auto-mark**.
 
 ### Background
 
@@ -401,7 +409,7 @@ flowchart LR
 4. **Model.** On first use the model files are downloaded from Hugging Face into the shared cache (`~/.cache/huggingface/hub`). After that the cached copy is used, even offline. The loaded model stays in memory until the server stops, so later jobs skip loading.
 5. **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs Whisper with voice-activity detection (to skip silence) and word-level timestamps. Each word gets a start, an end and a confidence score. Transcription runs on a worker thread so progress keeps updating and Cancel works even if Whisper is busy.
 6. **Editing and styling.** The browser loads the words and style, groups words into lines with the same rules the renderer uses (`core/layout.py`, mirrored in `static/js/layout.js`), and draws an HTML preview. Edits and style changes autosave to `project.json`.
-7. **Subtitle generation.** On export, the words and style become an [ASS](https://en.wikipedia.org/wiki/SubStation_Alpha) subtitle file. Highlight styles become per-word colour changes; Smooth fill uses ASS karaoke timing (`\kf`).
+7. **Subtitle generation.** On export, the words and style become an [ASS](https://en.wikipedia.org/wiki/SubStation_Alpha) subtitle file. Karaoke highlight styles become timed per-word colour changes; Smooth fill uses ASS karaoke timing (`\kf`); Emphasis keeps fixed accent colour and size on marked impact words for the whole phrase.
 8. **Rendering.** ffmpeg draws the ASS file with **libass** (the same subtitle engine as VLC and mpv) onto the chosen background. For transparent overlays the captions are rendered twice, once in colour and once in white as a coverage mask, and merged so semi-transparent boxes and soft edges keep correct alpha.
 9. **Exact render** uses the same pipeline to produce a single PNG frame, so what you see when paused is exactly what the export produces.
 

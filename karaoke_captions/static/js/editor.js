@@ -4,12 +4,20 @@ import { $, el, fmtTime, isTyping, toast } from "./util.js";
 
 const LOW_CONFIDENCE = 0.5;
 const NUDGE = 0.05;
+/** Chip width scales with duration so dragging the right edge feels like a hold scrub. */
+const HOLD_PX_PER_SEC = 72;
+const MIN_WORD_DUR = 0.05;
 
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Transcript editor: lines of word chips, an inspector, find/replace and review. */
 export class Editor {
+  #holdDrag = null;
+  #suppressClick = false;
+  #sizeGesture = false;
+  #phraseGesture = false;
+
   constructor(player) {
     this.player = player;
     this.linesEl = $("#lines");
@@ -22,7 +30,12 @@ export class Editor {
     this.matches = [];
 
     this.linesEl.addEventListener("click", (e) => this.onClick(e));
+    this.linesEl.addEventListener("pointerdown", (e) => {
+      const handle = e.target.closest(".chip-handle");
+      if (handle) this.startHoldDrag(Number(handle.dataset.i), e);
+    });
     this.linesEl.addEventListener("dblclick", (e) => {
+      if (e.target.closest(".chip-handle")) return;
       const chip = e.target.closest(".chip");
       if (chip) this.startEdit(Number(chip.dataset.i));
     });
@@ -38,8 +51,15 @@ export class Editor {
     $("#btnReview").addEventListener("click", () => this.nextLowConfidence());
     document.addEventListener("keydown", (e) => this.onKey(e));
 
-    state.on("words", () => this.renderAll());
+    state.on("words", (detail) => {
+      // Live size scrub updates preview without rebuilding the inspector/slider.
+      if (detail?.reason === "font-size-live" || detail?.reason === "phrase-size-live") return;
+      this.renderAll();
+    });
     state.on("select", () => this.renderSelection());
+    state.on("style", ({ keys }) => {
+      if (keys?.includes("highlight_mode") || keys?.includes("font_size")) this.renderInspector();
+    });
   }
 
   get followPlayback() {
@@ -58,7 +78,15 @@ export class Editor {
         const cls = ["chip"];
         if (w.prob !== undefined && w.prob !== null && w.prob < LOW_CONFIDENCE) cls.push("low");
         if (w.break_after) cls.push("brk");
-        html.push(`<span class="${cls.join(" ")}" data-i="${i}">${escapeHtml(w.text)}</span>`);
+        if (w.emphasis) cls.push("emphasis");
+        if (this.canHold(i)) cls.push("holdable");
+        const minW = this.chipMinWidth(w);
+        html.push(
+          `<span class="${cls.join(" ")}" data-i="${i}" style="min-width:${minW}px">` +
+          `${escapeHtml(w.text)}` +
+          `<span class="chip-handle" data-i="${i}" title="Drag right to hold on screen until the next word"></span>` +
+          `</span>`,
+        );
       }
       html.push("</div></div>");
     });
@@ -164,16 +192,101 @@ export class Editor {
       ? el("span", { class: "conf", title: "Whisper's confidence for this word" }, `${Math.round(w.prob * 100)}% sure`)
       : null;
 
+    const defaultSize = state.style.font_size || 84;
+    const sizeVal = w.font_size != null ? w.font_size : defaultSize;
+    const sizeHint = el("span", { class: "hint" }, w.font_size != null ? "custom" : "style default");
+    const sizeSlider = el("input", { type: "range", class: "range", min: 16, max: 220, step: 1, value: sizeVal });
+    const sizeNum = el("input", { type: "number", class: "num has-unit", min: 16, max: 220, step: 1, value: sizeVal });
+    const resetBtn = el("button", {
+      class: "btn small",
+      type: "button",
+      title: "Use the global style size again",
+      disabled: w.font_size == null,
+      onclick: () => this.clearFontSize(i),
+    }, "Reset");
+    const onSizeLive = (raw) => {
+      const size = Math.max(16, Math.min(220, Math.round(Number(raw))));
+      if (!Number.isFinite(size)) return;
+      sizeSlider.value = size;
+      sizeNum.value = size;
+      sizeHint.textContent = "custom";
+      resetBtn.disabled = false;
+      this.setFontSizeLive(i, size);
+    };
+    sizeSlider.addEventListener("pointerdown", () => { this.#sizeGesture = false; });
+    sizeSlider.addEventListener("input", () => onSizeLive(sizeSlider.value));
+    sizeSlider.addEventListener("pointerup", () => this.endFontSizeGesture());
+    sizeSlider.addEventListener("pointercancel", () => this.endFontSizeGesture());
+    sizeNum.addEventListener("change", () => {
+      this.setFontSize(i, Number(sizeNum.value));
+    });
+    const sizeCtl = el("div", { class: "word-size" },
+      el("div", { class: "ctl-label" }, "Word size", sizeHint),
+      el("div", { class: "ctl-row" },
+        sizeSlider,
+        el("div", { class: "num-wrap" }, sizeNum, el("span", { class: "unit" }, "px")),
+        resetBtn,
+      ),
+    );
+
+    const line = this.lineForWord(i);
+    const phraseVal = line ? this.phraseScaleForLine(line) : 100;
+    const phraseHint = el("span", { class: "hint" }, phraseVal !== 100 ? "custom" : "100% default");
+    const phraseSlider = el("input", { type: "range", class: "range", min: 50, max: 200, step: 5, value: phraseVal });
+    const phraseNum = el("input", { type: "number", class: "num has-unit", min: 50, max: 200, step: 5, value: phraseVal });
+    const phraseReset = el("button", {
+      class: "btn small",
+      type: "button",
+      title: "Reset this caption line to normal size",
+      disabled: phraseVal === 100,
+      onclick: () => this.clearPhraseScale(i),
+    }, "Reset");
+    const onPhraseLive = (raw) => {
+      const scale = Math.max(50, Math.min(200, Math.round(Number(raw) / 5) * 5));
+      if (!Number.isFinite(scale)) return;
+      phraseSlider.value = scale;
+      phraseNum.value = scale;
+      phraseHint.textContent = scale !== 100 ? "custom" : "100% default";
+      phraseReset.disabled = scale === 100;
+      this.setPhraseScaleLive(i, scale);
+    };
+    phraseSlider.addEventListener("pointerdown", () => { this.#phraseGesture = false; });
+    phraseSlider.addEventListener("input", () => onPhraseLive(phraseSlider.value));
+    phraseSlider.addEventListener("pointerup", () => this.endPhraseScaleGesture());
+    phraseSlider.addEventListener("pointercancel", () => this.endPhraseScaleGesture());
+    phraseNum.addEventListener("change", () => this.setPhraseScale(i, Number(phraseNum.value)));
+    const phraseCtl = el("div", { class: "word-size" },
+      el("div", { class: "ctl-label" }, "Phrase size", phraseHint),
+      el("div", { class: "ctl-row" },
+        phraseSlider,
+        el("div", { class: "num-wrap" }, phraseNum, el("span", { class: "unit" }, "%")),
+        phraseReset,
+      ),
+    );
+
+    const emphasisMode = state.style.highlight_mode === "emphasis";
     this.inspector.replaceChildren(
       text,
       timeField("Start", "start"),
       timeField("End", "end"),
+      sizeCtl,
+      phraseCtl,
+      el("span", { class: "hold-hint", title: "Or drag the right edge of the word chip" },
+        this.canHold(i)
+          ? `Hold gap · drag chip → (max ${this.holdMaxEnd(i).toFixed(2)}s)`
+          : "No hold gap before next word"),
       el("button", { class: "btn small", title: "Play this word", onclick: () => this.playWord(i) }, "▶ Play"),
       el("button", { class: `btn small ${w.break_after ? "active" : ""}`, title: "Start a new caption line after this word (B)", onclick: () => this.toggleBreak(i) }, "↵ Break"),
+      el("button", {
+        class: `btn small ${w.emphasis ? "active" : ""}`,
+        title: "Mark as impact word — bigger & accent color in Emphasis mode (E)",
+        onclick: () => this.toggleEmphasis(i),
+      }, "★ Impact"),
       el("button", { class: "btn small", title: "Merge with the next word (M)", onclick: () => this.merge(i), disabled: i >= state.words.length - 1 }, "Merge →"),
       el("button", { class: "btn small", title: "Insert a new word after this one", onclick: () => this.insertAfter(i) }, "+ Word"),
       el("button", { class: "btn small ghost danger", title: "Delete (Del)", onclick: () => this.remove(i) }, "Delete"),
       el("span", { class: "spacer" }),
+      ...(emphasisMode ? [el("button", { class: "btn small", title: "Re-pick impact words automatically", onclick: () => state.autoMarkEmphasis({ force: true }) }, "Auto-mark")] : []),
       ...(conf ? [conf] : []),
     );
   }
@@ -181,6 +294,11 @@ export class Editor {
   // ---------- actions ----------
 
   onClick(e) {
+    if (this.#suppressClick) {
+      this.#suppressClick = false;
+      return;
+    }
+    if (e.target.closest(".chip-handle")) return;
     const time = e.target.closest(".line-time");
     if (time) {
       this.player.seek(Number(time.dataset.t));
@@ -191,6 +309,95 @@ export class Editor {
     const i = Number(chip.dataset.i);
     state.select(i);
     this.player.seek(state.words[i].start);
+  }
+
+  chipMinWidth(w) {
+    return Math.max(28, Math.round(Math.max(MIN_WORD_DUR, w.end - w.start) * HOLD_PX_PER_SEC));
+  }
+
+  /** Room to extend this word into the gap before the next one (or freely if last). */
+  canHold(i) {
+    const w = state.words[i];
+    if (!w) return false;
+    const next = state.words[i + 1];
+    const maxEnd = next ? next.start - 0.001 : w.start + 60;
+    return maxEnd > w.start + MIN_WORD_DUR;
+  }
+
+  holdMaxEnd(i) {
+    const w = state.words[i];
+    const next = state.words[i + 1];
+    return next ? +(next.start - 0.001).toFixed(3) : +(w.start + 60).toFixed(3);
+  }
+
+  applyChipDuration(chip, w) {
+    if (!chip || !w) return;
+    chip.style.minWidth = `${this.chipMinWidth(w)}px`;
+  }
+
+  /** Drag the chip's right edge to extend/shorten on-screen hold (updates word.end). */
+  startHoldDrag(i, e) {
+    if (!Number.isFinite(i) || !state.words[i] || this.editing >= 0) return;
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const w = state.words[i];
+    const minEnd = +(w.start + MIN_WORD_DUR).toFixed(3);
+    const maxEnd = this.holdMaxEnd(i);
+    if (maxEnd <= minEnd) return;
+
+    const handle = e.target.closest(".chip-handle");
+    if (!handle) return;
+
+    state.select(i);
+    this.#holdDrag = { i, originX: e.clientX, originEnd: w.end, moved: false, snapshotted: false };
+    const chip = this.chip(i);
+    chip?.classList.add("resizing");
+    try {
+      handle.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+
+    const onMove = (ev) => {
+      const drag = this.#holdDrag;
+      if (!drag || drag.i !== i) return;
+      const dx = ev.clientX - drag.originX;
+      if (Math.abs(dx) > 2) drag.moved = true;
+      if (!drag.moved) return;
+      if (!drag.snapshotted) {
+        state.snapshot();
+        drag.snapshotted = true;
+      }
+      let end = drag.originEnd + dx / HOLD_PX_PER_SEC;
+      end = Math.max(minEnd, Math.min(maxEnd, end));
+      w.end = +end.toFixed(3);
+      this.applyChipDuration(this.chip(i), w);
+      this.renderInspector();
+    };
+    const onUp = (ev) => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      try {
+        if (handle.hasPointerCapture?.(ev.pointerId)) handle.releasePointerCapture(ev.pointerId);
+      } catch {
+        /* ignore */
+      }
+      const drag = this.#holdDrag;
+      this.#holdDrag = null;
+      chip?.classList.remove("resizing");
+      if (drag?.moved) this.#suppressClick = true;
+      if (!drag?.snapshotted) return;
+      state.relayout();
+      state.emit("words", { reason: "hold" });
+      state.emit("dirty");
+    };
+
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
   }
 
   select(i, { seek = true, scroll = true } = {}) {
@@ -254,12 +461,18 @@ export class Editor {
     state.editWords((ws) => {
       const span = ws[i].end - ws[i].start;
       const total = tokens.reduce((n, t) => n + t.length, 0);
+      const keepEmphasis = !!ws[i].emphasis;
+      const keepSize = ws[i].font_size;
+      const keepLineScale = ws[i].line_scale;
       let cursor = ws[i].start;
       const pieces = tokens.map((t, k) => {
         const dur = span * (t.length / total);
         const piece = { text: t, start: +cursor.toFixed(3), end: +(cursor + dur).toFixed(3) };
         cursor += dur;
         if (k === tokens.length - 1 && ws[i].break_after) piece.break_after = true;
+        if (keepEmphasis) piece.emphasis = true;
+        if (keepSize != null) piece.font_size = keepSize;
+        if (keepLineScale != null) piece.line_scale = keepLineScale;
         return piece;
       });
       ws.splice(i, 1, ...pieces);
@@ -271,7 +484,17 @@ export class Editor {
     if (!Number.isFinite(value)) return;
     const target = state.words[i];
     state.editWords(() => {
-      target[key] = Math.max(0, +value.toFixed(3));
+      let v = Math.max(0, +value.toFixed(3));
+      if (key === "end") {
+        const maxEnd = this.holdMaxEnd(i);
+        v = Math.min(v, maxEnd);
+        v = Math.max(v, target.start + MIN_WORD_DUR);
+      } else if (key === "start") {
+        const prev = state.words[i - 1];
+        if (prev) v = Math.max(v, prev.end + 0.001);
+        v = Math.min(v, target.end - MIN_WORD_DUR);
+      }
+      target[key] = +v.toFixed(3);
       if (target.end < target.start) {
         if (key === "start") target.end = target.start;
         else target.start = target.end;
@@ -280,8 +503,108 @@ export class Editor {
     state.select(state.words.indexOf(target));
   }
 
+  setFontSize(i, value) {
+    if (!Number.isFinite(value)) return;
+    const size = Math.max(16, Math.min(220, Math.round(value)));
+    this.#sizeGesture = false;
+    state.editWords((ws) => { ws[i].font_size = size; }, { select: i });
+  }
+
+  setFontSizeLive(i, value) {
+    if (!Number.isFinite(value) || !state.words[i]) return;
+    const size = Math.max(16, Math.min(220, Math.round(value)));
+    if (!this.#sizeGesture) {
+      state.snapshot();
+      this.#sizeGesture = true;
+    }
+    state.words[i].font_size = size;
+    state.emit("words", { reason: "font-size-live" });
+  }
+
+  endFontSizeGesture() {
+    if (!this.#sizeGesture) return;
+    this.#sizeGesture = false;
+    state.emit("words", { reason: "font-size" });
+    state.emit("dirty");
+  }
+
+  clearFontSize(i) {
+    this.#sizeGesture = false;
+    state.editWords((ws) => { delete ws[i].font_size; }, { select: i });
+  }
+
+  lineForWord(i) {
+    return state.lines.find((ln) => i >= ln.from && i <= ln.to) || null;
+  }
+
+  phraseScaleForLine(line) {
+    if (!line) return 100;
+    const scales = [];
+    for (let j = line.from; j <= line.to; j++) {
+      const s = state.words[j]?.line_scale;
+      scales.push(s != null ? s : 100);
+    }
+    if (!scales.length) return 100;
+    // Prefer the most common scale on the line (stable if mixed after reflow).
+    const counts = new Map();
+    for (const s of scales) counts.set(s, (counts.get(s) || 0) + 1);
+    let best = 100, bestN = -1;
+    for (const [s, n] of counts) {
+      if (n > bestN) { best = s; bestN = n; }
+    }
+    return best;
+  }
+
+  applyPhraseScale(from, to, scale) {
+    const v = scale === 100 ? null : scale;
+    for (let j = from; j <= to; j++) {
+      if (!state.words[j]) continue;
+      if (v == null) delete state.words[j].line_scale;
+      else state.words[j].line_scale = v;
+    }
+  }
+
+  setPhraseScale(i, value) {
+    const line = this.lineForWord(i);
+    if (!line || !Number.isFinite(value)) return;
+    const scale = Math.max(50, Math.min(200, Math.round(value / 5) * 5));
+    this.#phraseGesture = false;
+    state.editWords(() => this.applyPhraseScale(line.from, line.to, scale), { select: i });
+  }
+
+  setPhraseScaleLive(i, value) {
+    const line = this.lineForWord(i);
+    if (!line || !Number.isFinite(value)) return;
+    const scale = Math.max(50, Math.min(200, Math.round(value / 5) * 5));
+    if (!this.#phraseGesture) {
+      state.snapshot();
+      this.#phraseGesture = true;
+    }
+    this.applyPhraseScale(line.from, line.to, scale);
+    state.emit("words", { reason: "phrase-size-live" });
+  }
+
+  endPhraseScaleGesture() {
+    if (!this.#phraseGesture) return;
+    this.#phraseGesture = false;
+    state.emit("words", { reason: "phrase-size" });
+    state.emit("dirty");
+  }
+
+  clearPhraseScale(i) {
+    this.#phraseGesture = false;
+    this.setPhraseScale(i, 100);
+  }
+
   toggleBreak(i) {
     state.editWords((ws) => { ws[i].break_after = !ws[i].break_after; if (!ws[i].break_after) delete ws[i].break_after; }, { select: i });
+  }
+
+  toggleEmphasis(i) {
+    state.editWords((ws) => {
+      if (ws[i].emphasis) delete ws[i].emphasis;
+      else ws[i].emphasis = true;
+    }, { select: i });
   }
 
   merge(i) {
@@ -290,6 +613,14 @@ export class Editor {
       const a = ws[i], b = ws[i + 1];
       const merged = { text: `${a.text} ${b.text}`, start: a.start, end: Math.max(a.end, b.end) };
       if (b.break_after) merged.break_after = true;
+      if (a.emphasis || b.emphasis) merged.emphasis = true;
+      if (a.font_size != null || b.font_size != null) {
+        merged.font_size = Math.round(((a.font_size ?? state.style.font_size) + (b.font_size ?? state.style.font_size)) / 2);
+      }
+      if (a.line_scale != null || b.line_scale != null) {
+        merged.line_scale = Math.round(((a.line_scale ?? 100) + (b.line_scale ?? 100)) / 2);
+        if (merged.line_scale === 100) delete merged.line_scale;
+      }
       ws.splice(i, 2, merged);
     }, { select: i });
   }
@@ -403,6 +734,10 @@ export class Editor {
       case "b":
       case "B":
         if (i >= 0) this.toggleBreak(i);
+        break;
+      case "e":
+      case "E":
+        if (i >= 0) this.toggleEmphasis(i);
         break;
       case "m":
       case "M":
